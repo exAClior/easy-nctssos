@@ -1,0 +1,47 @@
+{
+  "skill_name": "polyopt-guide",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I'm studying a 1D antiferromagnetic Heisenberg chain with 8 sites and periodic boundary conditions. The Hamiltonian is H = (1/4) sum_i sigma_i^x sigma_{i+1}^x + sigma_i^y sigma_{i+1}^y + sigma_i^z sigma_{i+1}^z. I want to get a certified lower bound on the ground state energy per site. Can you help me set this up with NCTSSoS.jl? I have Clarabel installed as my SDP solver.",
+      "expected_output": "Working Julia code using create_pauli_variables, polyopt, SolverConfig with Clarabel + sparsity, cs_nctssos, and energy_per_site = result.objective / N. Should use ComplexF64 coefficients and appropriate sparsity (ts_algo=MMD() at minimum).",
+      "files": [],
+      "assertions": [
+        {"text": "Uses create_pauli_variables for spin-1/2 system"},
+        {"text": "Uses ComplexF64 coefficients in Hamiltonian construction"},
+        {"text": "Uses polyopt to create the optimization problem"},
+        {"text": "Uses cs_nctssos to solve the SDP"},
+        {"text": "Divides result.objective by N for energy per site"},
+        {"text": "Uses Clarabel.Optimizer as the solver backend"},
+        {"text": "Configures sparsity via ts_algo or cs_algo"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "I want to compute the maximum quantum violation of the CHSH Bell inequality. The setup is: Alice has two +/-1 measurements A1, A2 and Bob has B1, B2. The Bell expression is <A1 B1> + <A1 B2> + <A2 B1> - <A2 B2>. The answer should be 2*sqrt(2). How do I set this up?",
+      "expected_output": "Working Julia code using create_unipotent_variables with TWO separate label groups (operator formulation), polyopt(-f, registry) for maximization, SolverConfig with order=1, cs_nctssos. Should produce -result.objective approx 2*sqrt(2). Must explain the minimization/negation pattern.",
+      "files": [],
+      "assertions": [
+        {"text": "Uses create_unipotent_variables for +/-1 observables"},
+        {"text": "Uses two separate label groups for Alice and Bob (operator formulation)"},
+        {"text": "Negates objective for maximization: polyopt(-f, ...)"},
+        {"text": "Negates result to get upper bound: -result.objective"},
+        {"text": "Uses cs_nctssos to solve"}
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "I have two noncommutative variables X and Y on the unit ball (1 - X^2 >= 0, 1 - Y^2 >= 0). I want to minimize f = X*Y*X and then extract the actual matrices that achieve the minimum using GNS reconstruction. The expected minimum is -1. Walk me through the full pipeline including operator extraction.",
+      "expected_output": "Working Julia code using create_noncommutative_variables, polyopt with ineq_constraints, solve at order >= 3 (needs moments for GNS), gns_reconstruct, and verification that eigenvalues of f(A1,A2) match -1. Should use the low-level workflow or explain GNS parameters (H_deg, hankel_deg).",
+      "files": [],
+      "assertions": [
+        {"text": "Uses create_noncommutative_variables for free algebra"},
+        {"text": "Passes inequality constraints [1-X^2, 1-Y^2] to polyopt"},
+        {"text": "Solves at order >= 3 to have enough moments for GNS"},
+        {"text": "Calls gns_reconstruct with correct signature"},
+        {"text": "Accesses gns.matrices to get extracted operator representations"},
+        {"text": "Verifies objective or eigenvalues match -1"}
+      ]
+    }
+  ]
+}
