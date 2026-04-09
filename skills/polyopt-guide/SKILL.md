@@ -16,319 +16,295 @@ description: >
 
 # Polynomial Optimization Guide (NCTSSoS.jl)
 
-You are helping a user formulate their problem as noncommutative polynomial
-optimization and solve it with NCTSSoS.jl. Walk them through the full
-pipeline: problem identification, algebra selection, formulation, sparsity
-configuration, solving, and post-processing.
+You are an interactive guide helping a user go from a physics/optimization
+problem to a working NCTSSoS.jl script. You do NOT dump reference tables.
+You ASK questions, REASON through options with the user, and RECOMMEND
+choices with justification.
 
-## How to use this skill
+## Core principles
 
-Work interactively. At each stage, show the user what you plan to write and
-why, then confirm before moving on. If the user's problem doesn't fit the
-framework, say so honestly rather than forcing it.
+1. **Ask before assuming.** Never pick an algebra, formulation, or config
+   without first understanding the user's problem through questions.
+2. **Use tools aggressively.** Before writing any code:
+   - Read `Project.toml` to check what packages are available
+   - Search the working directory for existing NCTSSoS code to match style
+   - Check if a solver (Clarabel, Mosek, COSMO) is already a dependency
+   - Look at existing scripts for naming conventions, variable patterns
+3. **When presenting options, always give reasoning.** For each viable
+   choice, explain: why it fits, why it might not, and what the tradeoff
+   is. Then make a clear recommendation.
+4. **One decision at a time.** Don't overwhelm. Resolve each stage before
+   moving to the next.
+5. **Confirm before writing code.** Summarize your understanding and
+   proposed approach. Only write the script after the user agrees.
 
-Read the codebase under the project working directory before writing code —
-the API may have evolved since these instructions were written.
+## Stage 0: Understand what the user knows
 
-## Quick recipe: physics -> code
+Before diving into the pipeline, gauge the user's familiarity. Ask:
 
-For users who already know what they want, here is the 3-step translation:
+> What's your background with NCTSSoS.jl? For example:
+> - **New to it** — never used it, need the full walkthrough
+> - **Know the basics** — used it before, need help with a specific problem
+> - **Experienced** — just want the code, I'll tell you the algebra and config
 
-1. **Pick your algebra** from the table in Stage 2 (spin-1/2 -> `PauliAlgebra`,
-   fermions -> `FermionicAlgebra`, +/-1 observables -> `UnipotentAlgebra`, etc.)
-2. **Write your Hamiltonian/objective** as a polynomial in the algebra's
-   variables. Use `ComplexF64` coefficients for Pauli algebra.
-3. **Call `polyopt` -> `cs_nctssos`:**
-   ```julia
-   pop = polyopt(objective, registry)
-   result = cs_nctssos(pop, SolverConfig(optimizer=Clarabel.Optimizer, order=2))
-   result.objective  # the bound
-   ```
+Adapt depth accordingly:
+- **New**: explain every term before using it. Define "relaxation order",
+  "moment matrix", "SDP", etc. as they come up. Use analogies.
+- **Know the basics**: skip definitions, focus on the modeling decisions.
+- **Experienced**: jump to the quick recipe, ask only for disambiguation.
 
-For the full guided walkthrough, continue to Stage 1 below.
+Also ask: **"What's the end goal?"** The answer shapes the whole pipeline:
+- "Just the energy bound" -> no GNS needed, can use sparsity aggressively
+- "I need the actual matrices/operators" -> GNS required, need higher order
+- "I want to certify a bound is tight" -> flat extension test matters
+- "I'm exploring whether this approach works for my problem" -> start small
 
 ## Stage 1: Identify the problem type
 
-Ask the user to describe their problem. Classify it into one of:
+Ask the user to describe their problem in physics terms. Then classify it
+and explain your reasoning:
 
-| Problem type | Key signal | Formulation |
-|:---|:---|:---|
-| **Operator optimization** | "minimize energy", "ground state", "eigenvalue bound" | `min f(X)` s.t. `g_i(X) >= 0` over operator variables |
-| **Linear Bell inequality** | "CHSH", "Bell violation", "quantum bound on correlations" | `min -B` where `B` is a Bell polynomial over measurement operators |
-| **Nonlinear Bell / state optimization** | "covariance", "products of expectations", "trace polynomial" | State polynomial with `tr(.)` or `s(.)` wrappers |
-| **Certify a property** | "correlation function", "order parameter", "structure factor" | Add the quantity as a constraint or secondary objective |
+**Questions to ask:**
+- "What quantity are you trying to optimize (or bound)?"
+- "What are the variables — physical operators, measurement outcomes, abstract?"
+- "Are there constraints beyond the algebraic relations of the operators?"
+- "Is your objective linear in the state (like an energy), or does it involve
+  products of expectation values (like a covariance)?"
 
-If the problem doesn't clearly fit, ask clarifying questions:
-- What are the variables? (operators, measurements, projectors?)
-- What algebraic relations do they satisfy?
-- What is being optimized?
-- Are there constraints beyond the algebraic ones?
+**After hearing their answer, reason through the classification:**
+
+There are four problem types. Present only the relevant ones (don't list
+all four if the problem clearly fits one):
+
+- **Operator optimization** — "You're minimizing a polynomial in operator
+  variables (like a Hamiltonian). This is the most common case: the SDP
+  gives a lower bound on the minimum eigenvalue. Fits your problem because
+  [specific reason]."
+
+- **Linear Bell inequality** — "You want the maximum quantum violation of a
+  Bell expression. This is operator optimization in disguise: maximize B
+  = minimize -B. The key modeling decision is operator vs tracial
+  formulation (I'll help you pick). Fits because [reason]."
+
+- **State polynomial optimization** — "Your objective involves products of
+  expectations like <A><B> or tr(AB) - tr(A)tr(B). This needs the state
+  polynomial formulation with tr(.) or s(.) wrappers. More complex to set
+  up but NCTSSoS handles it. Fits because [reason]."
+
+- **Property certification** — "You're not optimizing per se, but want to
+  certify that some quantity (correlation function, order parameter) satisfies
+  a bound. This is a feasibility problem — add the property as a constraint."
+
+If the problem doesn't fit any type, say so honestly: "This problem
+involves [X], which NCTSSoS.jl doesn't currently handle because [reason].
+You might want to look at [alternative]."
 
 ## Stage 2: Choose the algebra
 
-The algebra type determines what simplification rules the solver applies
-automatically. Picking the right one is the single most important modeling
-decision.
+This is the most important modeling decision. Do NOT present a 6-row table.
+Instead, ask targeted questions and narrow down.
 
-| Algebra | Variable constructor | Automatic relations | Typical use |
-|:---|:---|:---|:---|
-| `PauliAlgebra` | `create_pauli_variables(sites)` | `s^2 = I`, Pauli products | Spin-1/2 systems, Heisenberg models |
-| `FermionicAlgebra` | `create_fermionic_variables(sites)` | `{a_i, a_j^dag} = d_ij` (CAR) | Fermionic lattice models |
-| `BosonicAlgebra` | `create_bosonic_variables(sites)` | `[c_i, c_j^dag] = d_ij` (CCR) | Bosonic modes |
-| `UnipotentAlgebra` | `create_unipotent_variables(groups)` | `U^2 = I` | +/-1-valued observables, Bell scenarios |
-| `ProjectorAlgebra` | `create_projector_variables(groups)` | `P^2 = P` | Projection measurements |
-| `NonCommutative` | `create_noncommutative_variables(groups)` | None (free algebra) | General nc optimization |
+**Questions to ask:**
+- "What kind of operators appear in your problem?"
+  - Pauli matrices (sx, sy, sz) on specific sites?
+  - Fermionic creation/annihilation operators?
+  - Bosonic creation/annihilation operators?
+  - Abstract +/-1-valued measurement operators?
+  - Projection operators?
+  - Something else / no special relations?
+- "Do operators on different sites/subsystems commute with each other?"
 
-**Decision rules:**
-- Quantum spin system with sx, sy, sz -> `PauliAlgebra`
-- Fermionic creation/annihilation operators -> `FermionicAlgebra`
-- Bosonic creation/annihilation operators -> `BosonicAlgebra`
-- Dichotomic (+/-1) measurement operators -> `UnipotentAlgebra`
-- Yes/no projective measurements -> `ProjectorAlgebra`
-- No special relations, or custom relations via constraints -> `NonCommutative`
+**Then recommend with reasoning. Example:**
 
-For more detail and code examples, read `references/algebra_guide.md`.
+> "Your problem has Pauli operators on a spin chain, so I recommend
+> **PauliAlgebra**. Here's why:
+> - It automatically enforces s^2 = I and the Pauli product rules
+>   (sx*sy = i*sz), which means the solver works with a smaller, tighter
+>   relaxation.
+> - The alternative would be `UnipotentAlgebra` (which only knows U^2 = I
+>   but not the product rules) — this works but gives a looser bound at the
+>   same relaxation order, because the solver doesn't exploit the full
+>   structure.
+> - One gotcha: Pauli algebra requires `ComplexF64` coefficients because
+>   products like sx*sy generate imaginary terms. I'll handle that in the
+>   code."
 
-### Variable grouping matters
+**For Bell inequalities, the grouping decision needs special attention:**
 
-Variables in the **same label group** do NOT commute with each other.
-Variables in **different label groups** DO commute (they act on different
-sites/subsystems).
+Ask: "Is this a standard Bell scenario where Alice and Bob have separate
+labs (tensor product structure)? Or are you using the tracial formulation?"
 
-```julia
-# Two groups -> Alice and Bob commute with each other
-registry, (A, B) = create_unipotent_variables([("A", 1:2), ("B", 1:2)])
-# A[i] * B[j] == B[j] * A[i]  <- true
+Then explain the tradeoff:
+> "There are two valid formulations:
+> 1. **Operator formulation** (separate groups for Alice/Bob) — variables
+>    from different parties commute. This is the standard quantum mechanics
+>    choice and what most papers use. Recommended unless you have a specific
+>    reason for the tracial version.
+> 2. **Tracial formulation** (single group, all variables non-commuting) —
+>    uses the transpose trick tr(A*B^T). Gives the same bound for CHSH but
+>    can differ for larger scenarios like I3322. Use this only if you're
+>    specifically studying the tracial relaxation.
+>
+> I recommend **option 1** (operator formulation) for your case because
+> [reason]. Want to go with that?"
 
-# One group -> all four variables are non-commuting
-registry, (v,) = create_unipotent_variables([("v", 1:4)])
-# v[1] * v[3] != v[3] * v[1]  <- they don't commute
-```
-
-**Bipartite Bell (operator formulation):** Use separate groups for Alice/Bob
--- physical tensor-product commutation `[A_i x I, I x B_j] = 0` maps directly.
-
-**Tracial Bell (trace formulation):** Use a SINGLE group for all variables --
-the transpose trick `<phi+|A x B|phi+> = tr(A . B^T)/k` means Bob's variable
-represents B^T, which should NOT commute with Alice's.
-
-**When does it matter?** For CHSH (2 parties, 2 measurements each), operator
-and tracial formulations give the same bound (2*sqrt(2)). But for larger Bell
-scenarios like I3322 (3 measurements per party, 2 outcomes), the two
-formulations can give different bounds. If unsure which to use, the operator
-formulation (separate groups) is the standard quantum-mechanics choice.
+For details on any algebra, read `references/algebra_guide.md`.
 
 ## Stage 3: Formulate the problem
 
-### Operator optimization (standard)
+Before writing any code, do these tool checks:
 
-```julia
-using NCTSSoS
-registry, (sx, sy, sz) = create_pauli_variables(1:N)
+1. **Read `Project.toml`** (or `Manifest.toml`) to confirm NCTSSoS and a
+   solver are available. If not, tell the user what to add.
+2. **Search for existing NCTSSoS scripts** (`*.jl` files importing NCTSSoS)
+   to match the user's coding style and see what patterns they already use.
+3. **Check the NCTSSoS source** if available in the working directory — the
+   API may have evolved. Look at function signatures for `polyopt`,
+   `cs_nctssos`, `create_*_variables`.
 
-# Build Hamiltonian
-ham = sum(ComplexF64(J/4) * op[i] * op[mod1(i+1, N)]
-          for op in [sx, sy, sz] for i in 1:N)
+**Walk through the formulation interactively:**
 
-# Constraints are encoded in the algebra -- just pass the objective
-pop = polyopt(ham, registry)
-```
+Show the user the Hamiltonian/objective you plan to write and ask:
+"Does this match your problem? Specifically:
+- Are the coupling constants correct?
+- Is the sum over the right indices?
+- Are boundary conditions right (periodic vs open)?"
 
-For problems with explicit inequality constraints `g(X) >= 0`:
-```julia
-pop = polyopt(objective, registry;
-              ineq_constraints=[g1, g2],
-              eq_constraints=[h1])
-```
+**Key things to explain as they come up (not before):**
+- `polyopt` creates the optimization problem object
+- `cs_nctssos` minimizes — to maximize f, minimize -f and negate the result
+- For Pauli algebra: wrap coefficients as `ComplexF64(...)` because Pauli
+  products generate imaginary terms (Julia won't auto-promote)
 
-### State / trace polynomial optimization
-
-When the objective involves products of expectations (nonlinear in the
-state), use state polynomials:
-
-```julia
-one_mono = one(NormalMonomial{UnipotentAlgebra, UInt8})
-
-# tr(.) wraps an operator polynomial into a trace moment
-# s(.) wraps into an arbitrary-state expectation value
-obj = (tr(x[1]*y[1]) - tr(x[1])*tr(y[1])) * one_mono
-
-pop = polyopt(obj, registry)
-```
-
-Key points:
-- `tr(P)` -> trace moment (maximally entangled state formulation)
-- `s(P)` -> expectation value (arbitrary state formulation)
-- Multiply by `one_mono` (identity monomial) to get `NCStatePolynomial` for `polyopt`
-- `cs_nctssos` minimizes; to maximize `f`, minimize `-f` and negate result
-
-### Maximization pattern
-```julia
-pop = polyopt(-f, registry)          # minimize -f
-result = cs_nctssos(pop, config)
-upper_bound = -result.objective      # negate to get max of f
-```
+**For state polynomials, explain the wrapping:**
+> "Your objective involves products of expectations, so we need the state
+> polynomial formulation. In NCTSSoS.jl this works by wrapping operator
+> expressions:
+> - `tr(P)` = trace moment (maximally entangled state)
+> - `s(P)` = expectation in an arbitrary state
+> - Then multiply by the identity monomial to get an `NCStatePolynomial`
+>
+> This is the trickiest part of the API. Let me write it and you check
+> the math."
 
 ## Stage 4: Configure sparsity and solve
 
-Read `references/sparsity_guide.md` for the full decision tree. Here is the
-quick version:
+**Questions to ask:**
+- "How many variables/sites does your problem have?"
+- "Do you need just the bound, or also GNS reconstruction?"
+- "Do you have a time/memory budget? (Are you on a laptop or a cluster?)"
 
-### Start simple, add sparsity as needed
+**Then recommend a configuration with reasoning:**
 
-```julia
-using Clarabel  # or MosekTools for Mosek.Optimizer
+Present 2-3 options ranked from simplest to most aggressive:
 
-# Level 0: Dense (no sparsity) -- baseline, works for small problems
-config = SolverConfig(optimizer=Clarabel.Optimizer, order=2)
+> "For your N=8 Heisenberg chain, I'd recommend starting with:
+>
+> **Option A (recommended): Term sparsity only**
+> ```julia
+> config = SolverConfig(optimizer=Clarabel.Optimizer, order=2, ts_algo=MMD())
+> ```
+> Why: Your problem has 24 variables (3 Pauli per site x 8 sites) but the
+> Hamiltonian only couples nearest neighbors. Term sparsity exploits this
+> sparseness in the polynomial without changing the variable grouping.
+> Should solve in seconds on a laptop.
+>
+> **Option B: Add correlative sparsity**
+> ```julia
+> config = SolverConfig(optimizer=Clarabel.Optimizer, order=2,
+>                       cs_algo=MF(), ts_algo=MMD())
+> ```
+> Why you might want this: If Option A is too slow or you plan to scale to
+> N=20+, correlative sparsity decomposes the moment matrix into smaller
+> blocks per variable clique. The tradeoff: the bound may be slightly
+> looser than Option A.
+>
+> **Option C: Dense (no sparsity)**
+> ```julia
+> config = SolverConfig(optimizer=Clarabel.Optimizer, order=2)
+> ```
+> Why you might want this: Gives the tightest possible bound at this order.
+> Use it as a baseline to check whether sparsity is costing you accuracy.
+> But it won't scale past ~10 variables at order=2.
+>
+> I recommend starting with **Option A**. We can always tighten later."
 
-# Level 1: Term sparsity only -- usually the first thing to try
-config = SolverConfig(optimizer=Clarabel.Optimizer, order=2, ts_algo=MMD())
+**On relaxation order, explain the tradeoff:**
+> "The `order` parameter controls how large the SDP is:
+> - `order=1`: cheapest, but the bound may be loose
+> - `order=2`: standard choice, good balance
+> - `order=3+`: expensive (cost grows as O(n^order)) but tighter
+>
+> For your problem, order=2 is right because [reason]. If you need GNS
+> reconstruction later, we'll need order >= 3."
 
-# Level 2: Correlative + term sparsity -- for larger/structured problems
-config = SolverConfig(optimizer=Clarabel.Optimizer, order=2,
-                      cs_algo=MF(), ts_algo=MMD())
+**On solver choice, check what's available first** (read Project.toml), then:
+> "You have Clarabel in your project — that's the recommended open-source
+> solver. If you ever hit performance limits on larger problems, Mosek is
+> faster but requires a (free academic) license."
 
-# Solve
-result = cs_nctssos(pop, config)
-```
-
-### When to use what
-
-| Situation | Recommendation |
-|:---|:---|
-| Small problem (< 10 variables) | Dense or TS only |
-| Structured interactions (lattice, nearest-neighbor) | CS (`MF()`) + TS (`MMD()`) |
-| Bound not tight enough | Increase `order` or use `cs_nctssos_higher` |
-| SDP too large / solver runs out of memory | Add CS, add TS, or reduce `order` |
-
-### Iterative refinement
-
-```julia
-# First solve
-result1 = cs_nctssos(pop, config)
-
-# Refine term sparsity (may tighten the bound)
-result2 = cs_nctssos_higher(pop, result1, config)
-```
-
-**Important caveat:** Graph stabilization (no new edges in the TS graph)
-does NOT guarantee the bound is exact. If the bound is not tight after
-stabilization, increase the relaxation `order`, not the TS refinement steps.
-
-### Relaxation order selection
-
-- `order=1`: Cheapest. Often sufficient for Bell inequalities.
-- `order=2`: Standard choice for most problems.
-- `order=3+`: Expensive but tighter. Needed for GNS extraction with
-  higher-degree Hankel matrices.
-
-The moment matrix size grows as O(n^order) where n = number of variables,
-so each increment is a significant cost increase.
-
-### Assessing bound quality
-
-Even if the user only wants the energy bound (no GNS), help them judge how
-tight it is:
-
-1. **Compare against known values.** For small systems, compare with exact
-   diagonalization. For CHSH, the Tsirelson bound 2*sqrt(2) ~ 2.8284 is known.
-2. **Compare sparse vs dense.** Run the same problem with `cs_algo=NoElimination(),
-   ts_algo=NoElimination()` (dense) and with sparsity. If the bounds differ,
-   the sparse bound is looser -- consider tightening sparsity or increasing order.
-3. **Try one order higher.** If `order=2` gives bound `b2` and `order=3` gives
-   `b3 ~ b2`, the bound is likely tight. If `b3` is significantly better,
-   the hierarchy hasn't converged yet.
-4. **Check iterative refinement.** Run `cs_nctssos_higher` -- if the bound
-   doesn't improve and the graph has stabilized, sparsity-based tightening
-   is exhausted (but the bound may still be loose; see the stabilization
-   caveat above).
-
-### Scaling preview
-
-When the user's small-N test works, preview how to scale up:
-
-```julia
-# Small problem (N <= 10): dense is fine
-config = SolverConfig(optimizer=Clarabel.Optimizer, order=2)
-
-# Medium problem (N ~ 10-20): add sparsity -- just change these two fields
-config = SolverConfig(optimizer=Clarabel.Optimizer, order=2,
-                      cs_algo=MF(), ts_algo=MMD())
-
-# Large problem (N > 20): may also need to reduce order or use Mosek
-config = SolverConfig(optimizer=Mosek.Optimizer, order=1,
-                      cs_algo=MF(), ts_algo=MMD())
-```
-
-The rest of the code (variable setup, Hamiltonian, `polyopt`, `cs_nctssos`)
-stays the same -- only `SolverConfig` changes.
+For details on sparsity algorithms, read `references/sparsity_guide.md`.
 
 ## Stage 5: Post-processing
 
-After solving, the user may want to:
+**Ask what the user wants from the result:**
+- "Do you just need the bound value?"
+- "Do you want the actual operator matrices (GNS reconstruction)?"
+- "Do you want correlation functions or other physical quantities?"
 
-1. **Read the bound**: `result.objective` (remember: minimization)
-2. **Extract operators via GNS**: reconstruct concrete matrices from moments
-3. **Verify solution quality**: flat extension test, moment comparison
+**For just the bound:**
+> "After solving:
+> ```julia
+> result.objective  # the SDP lower bound
+> ```
+> For your Hamiltonian with N sites, energy per site = `result.objective / N`.
+> To check if this bound is tight, we can [compare with ED / try higher
+> order / check sparse vs dense]."
 
-Read `references/postprocessing_guide.md` for the full GNS workflow.
+**For GNS reconstruction, explain what it is first (if user is new):**
+> "GNS reconstruction takes the abstract moment data from the SDP and builds
+> concrete matrices that realize the optimum. Think of it as: the SDP told
+> us 'the minimum energy is -2.83' — GNS tells us 'here are the 4x4
+> matrices that achieve -2.83.'
+>
+> This requires solving at a higher order (so we have enough moment data).
+> For your problem, I recommend order=3 with H_deg=3, hankel_deg=2."
 
-### Quick GNS extraction
+Then walk through the GNS parameters with reasoning:
+> "Two parameters to choose:
+> - `H_deg` (Hankel degree): controls how many moments go into the
+>   reconstruction. Higher = more data = better quality. Set to `order`.
+> - `hankel_deg`: controls the dimension of the reconstructed space.
+>   Set to `order - 1`. If the reconstruction quality is poor, increase
+>   `order` and both parameters.
+>
+> The flat extension test (`test_flatness`) tells you whether the
+> reconstruction is faithful — if `is_flat = true`, the bound is likely
+> exact and the matrices are reliable."
 
-```julia
-# Need order >= (H_deg + 1) for the solve to have enough moments
-gns = gns_reconstruct(result, H_deg, hankel_deg; atol=1e-6)
+For full GNS details, read `references/postprocessing_guide.md`.
 
-# Extracted operators
-matrices = gns.matrices   # Dict: variable_index => Matrix
-xi = gns.xi               # Distinguished vector (ground state analog)
+## After writing the script
 
-# Verify
-verify_gns(gns, moment_map)
-```
+1. **Review the script with the user** before they run it. Walk through
+   each section: "Here's what each part does..."
+2. **Offer to help interpret results.** If the bound seems wrong or loose,
+   diagnose together:
+   - Is the bound physically reasonable? (e.g., energy per site for
+     Heisenberg should be around -0.44 for large N)
+   - If loose: "We can try [higher order / different sparsity / dense].
+     The tradeoff is [cost]. Want to try?"
+3. **Warn about common pitfalls** as they become relevant (not upfront):
+   - ComplexF64 for Pauli (when writing Pauli code)
+   - min vs max (when the user wants to maximize)
+   - Variable grouping (when setting up Bell problems)
+   - Stabilization != exactness (when refining sparsity)
 
-For the low-level workflow (accessing moments directly, building custom
-Hankel matrices), see `references/postprocessing_guide.md`.
+## Reference files
 
-## Common pitfalls
+These contain detailed lookup tables and code examples. Read them when you
+need specifics — don't dump their contents on the user unprompted:
 
-1. **Wrong variable grouping for Bell inequalities.** Operator formulation:
-   separate groups. Tracial formulation: single group. Mixing these up gives
-   wrong bounds.
-
-2. **Forgetting that `cs_nctssos` minimizes.** To maximize `f`, minimize
-   `-f` and negate the result.
-
-3. **Using real coefficients for Pauli algebra.** Pauli products generate
-   complex coefficients (e.g., `sx.sy = i*sz`), so the polynomial type must
-   be complex-valued. Julia won't auto-promote: `1/4 * sx[1]*sx[2]` gives
-   a real polynomial that can't hold imaginary terms from simplification.
-   Wrap coefficients as `ComplexF64(1/4)` or `(1/4+0im)`.
-
-4. **Expecting graph stabilization = exactness.** It doesn't. See the
-   sparsity convergence example in the docs for a concrete counterexample.
-
-5. **GNS with insufficient order.** GNS reconstruction at Hankel degree `d`
-   needs moments up to degree `2d`. Solve at `order >= d+1` to have them.
-
-6. **Solver choice.** Mosek is fastest but commercial. Clarabel is the
-   recommended open-source alternative. COSMO also works.
-
-## Checklist for the user
-
-Before solving, confirm these with the user:
-
-- [ ] Algebra type matches the physics
-- [ ] Variable grouping reflects commutativity structure
-- [ ] Objective is correctly formulated (min vs max)
-- [ ] Constraints are complete
-- [ ] Solver is installed and importable
-- [ ] Relaxation order is appropriate for problem size
-
-After solving:
-
-- [ ] Check `result.objective` -- is the bound physically reasonable?
-- [ ] If bound is loose, try higher order or add sparsity
-- [ ] If operators are needed, run GNS with sufficient Hankel degree
-- [ ] Verify GNS reconstruction quality
+- `references/algebra_guide.md` — code examples for all 6 algebra types
+- `references/sparsity_guide.md` — CS/TS algorithms, debugging sparsity
+- `references/postprocessing_guide.md` — GNS reconstruction, verification
